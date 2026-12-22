@@ -13,7 +13,7 @@ import (
 
 var LogAnalyzer = &analysis.Analyzer{
 	Name:     "loglinter",
-	Doc:      "проверка лог-сообщенгий на валидность",
+	Doc:      "проверка лог-сообщений на валидность",
 	Run:      run,
 	Requires: []*analysis.Analyzer{inspect.Analyzer},
 }
