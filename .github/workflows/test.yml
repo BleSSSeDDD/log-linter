@@ -1,0 +1,30 @@
+name: Test log-linter
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  plugin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+      - run: go test ./...
+      - run: go vet ./...
+      - name: Load the plugin in golangci-lint
+        run: |
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.11.4
+          go build -buildmode=plugin -o loglinter.so ./plugin
+          golangci-lint run ./...
+          mkdir sample
+          echo 'package sample; import "log/slog"; func f(){slog.Info("Uppercase")}' > sample/main.go
+          status=0
+          golangci-lint run ./sample > result.log 2>&1 || status=$?
+          cat result.log
+          test "$status" = 1
+          grep -q '(loglinter)' result.log

@@ -2,9 +2,9 @@ package analyzer
 
 import (
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
-	"strconv"
 	"strings"
 	"unicode"
 
@@ -37,25 +37,21 @@ func run(pass *analysis.Pass) (interface{}, error) {
 		}
 
 		for i, arg := range call.Args[first:] {
-			if containsSensitiveData(recursiveExtractText(arg)) {
+			if sensitiveArgument(pass, arg) {
 				pass.Reportf(arg.Pos(), "аргумент лога содержит потенциально чувствительные данные")
 				continue
 			}
 
-			lit, ok := arg.(*ast.BasicLit)
-			if !ok || lit.Kind != token.STRING {
-				continue
-			}
-			msg, err := strconv.Unquote(lit.Value)
-			if err != nil {
+			msg, ok := stringConstant(pass, arg)
+			if !ok {
 				continue
 			}
 			if i == 0 {
 				if !isValidLogMessage(msg) {
-					pass.Reportf(lit.Pos(), "лог-сообщение должно начинаться со строчной буквы, быть на английском и не содержать спецсимволы: %q", msg)
+					pass.Reportf(arg.Pos(), "лог-сообщение должно начинаться со строчной буквы, быть на английском и не содержать спецсимволы: %q", msg)
 				}
 			} else if !isEnglishAndSafe(msg, false) {
-				pass.Reportf(lit.Pos(), "дополнительный аргумент лога содержит недопустимые символы или не на английском: %q", msg)
+				pass.Reportf(arg.Pos(), "дополнительный аргумент лога содержит недопустимые символы или не на английском: %q", msg)
 			}
 		}
 	})
@@ -78,6 +74,18 @@ func logMessageIndex(pass *analysis.Pass, call *ast.CallExpr) int {
 	if selection := pass.TypesInfo.Selections[sel]; selection != nil && selection.Kind() == types.MethodExpr {
 		first++ // явный получатель метода
 	}
+	if obj.Pkg().Path() == "go.uber.org/zap" {
+		if pass.TypesInfo.Selections[sel] == nil {
+			return -1 // zap.Error(err) создаёт поле, а не пишет лог
+		}
+		switch obj.Name() {
+		case "Log", "Logw", "Logf", "Logln":
+			return first + 1
+		}
+	}
+	if obj.Pkg().Path() == "log" && obj.Name() == "Output" {
+		return first + 1
+	}
 	if obj.Pkg().Path() == "log/slog" {
 		switch obj.Name() {
 		case "InfoContext", "DebugContext", "WarnContext", "ErrorContext":
@@ -97,16 +105,18 @@ func isLogPackage(path string) bool {
 }
 
 func isLogMethodName(name string) bool {
-	methods := map[string]bool{
-		"Info": true, "Infof": true, "Infoln": true,
-		"Error": true, "Errorf": true, "Errorln": true,
-		"Warn": true, "Warnf": true, "Warnln": true,
-		"Debug": true, "Debugf": true, "Debugln": true,
-		"Fatal": true, "Fatalf": true, "Fatalln": true,
-		"Print": true, "Printf": true, "Println": true,
-		"Panic": true, "Panicf": true, "Panicln": true,
+	switch name {
+	case "Print", "Printf", "Println",
+		"Info", "Infof", "Infoln", "Infow",
+		"Error", "Errorf", "Errorln", "Errorw",
+		"Warn", "Warnf", "Warnln", "Warnw",
+		"Debug", "Debugf", "Debugln", "Debugw",
+		"Fatal", "Fatalf", "Fatalln", "Fatalw",
+		"Panic", "Panicf", "Panicln", "Panicw",
+		"DPanic", "DPanicf", "DPanicln", "DPanicw":
+		return true
 	}
-	return methods[name]
+	return false
 }
 
 // проверяет только алфавит и отсутствие спецсимволов
@@ -153,34 +163,51 @@ func isValidLogMessage(s string) bool {
 	return isEnglishAndSafe(s, true)
 }
 
-// достает текст из литералов, конкатенаций и имен переменных
-func recursiveExtractText(n ast.Node) string {
-	switch x := n.(type) {
-	case *ast.BasicLit:
-		if x.Kind == token.STRING {
-			text, _ := strconv.Unquote(x.Value)
-			return text
-		}
-	case *ast.BinaryExpr:
-		if x.Op == token.ADD {
-			return recursiveExtractText(x.X) + " " + recursiveExtractText(x.Y)
-		}
-	case *ast.Ident:
-		// проверяем имя переменной
-		return x.Name
-	case *ast.CallExpr:
-		// если внутри вызова лога есть другой вызов по типу Sprintf, проверяем его аргументы
-		var res []string
-		for _, arg := range x.Args {
-			res = append(res, recursiveExtractText(arg))
-		}
-		return strings.Join(res, " ")
+func stringConstant(pass *analysis.Pass, arg ast.Expr) (string, bool) {
+	value := pass.TypesInfo.Types[arg].Value
+	if value == nil || value.Kind() != constant.String {
+		return "", false
 	}
-	return ""
+	return constant.StringVal(value), true
+}
+
+func sensitiveArgument(pass *analysis.Pass, arg ast.Expr) bool {
+	if text, ok := stringConstant(pass, arg); ok && containsSensitiveData(text) {
+		return true
+	}
+	switch x := ast.Unparen(arg).(type) {
+	case *ast.Ident:
+		return containsSensitiveData(x.Name)
+	case *ast.SelectorExpr:
+		return containsSensitiveData(x.Sel.Name)
+	case *ast.BinaryExpr:
+		return x.Op == token.ADD && pass.TypesInfo.Types[x].Value == nil &&
+			(sensitiveArgument(pass, x.X) || sensitiveArgument(pass, x.Y))
+	case *ast.IndexExpr:
+		return sensitiveArgument(pass, x.X) || sensitiveArgument(pass, x.Index)
+	case *ast.CallExpr:
+		for _, a := range x.Args {
+			if sensitiveArgument(pass, a) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func containsSensitiveData(s string) bool {
-	words := strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+	// Границы слов в accessToken и APIKey.
+	var text strings.Builder
+	chars := []rune(s)
+	for i, r := range chars {
+		if i > 0 && unicode.IsUpper(r) && (unicode.IsLower(chars[i-1]) ||
+			(i+1 < len(chars) && unicode.IsLower(chars[i+1]))) {
+			text.WriteByte(' ')
+		}
+		text.WriteRune(unicode.ToLower(r))
+	}
+
+	words := strings.FieldsFunc(text.String(), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	})
 	for _, word := range words {

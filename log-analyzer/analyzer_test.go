@@ -46,6 +46,9 @@ func TestContainsSensitiveData(t *testing.T) {
 		{"часть слова", "monkey:", false},
 		{"параметр", "password=example", true},
 		{"ключ", "api_key", true},
+		{"поле", "accessToken", true},
+		{"аббревиатура", "APIKey", true},
+		{"похожее имя поля", "KeyboardLayout", false},
 	}
 
 	for _, tt := range tests {

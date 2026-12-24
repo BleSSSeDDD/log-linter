@@ -4,10 +4,19 @@ import (
 	"context"
 	"log"
 	"log/slog"
-	// zap убран из тестов, но поддерживается в коде
 )
 
 func main() {
+	const prefix = "Server"
+	log.Print(prefix + " started") // want "лог-сообщение должно начинаться со строчной буквы"
+	log.Print("pass" + "word")     // want "аргумент лога содержит потенциально чувствительные данные"
+	log.Output(1, "Started")       // want "лог-сообщение должно начинаться со строчной буквы"
+	var config struct{ Password, Keyboard, APIKey string }
+	slog.Info("config", "name", config.Keyboard)
+	slog.Info("config", "value", config.Password)            // want "аргумент лога содержит потенциально чувствительные данные"
+	slog.Info("config", slog.String("value", config.APIKey)) // want "аргумент лога содержит потенциально чувствительные данные"
+
+	log.Println("key" + "board")
 	log.Println("server started")
 	slog.Info("user logged in", "id", 123)
 
