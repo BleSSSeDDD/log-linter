@@ -3,6 +3,8 @@ package analyzer
 import (
 	"go/ast"
 	"go/token"
+	"go/types"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -29,38 +31,31 @@ func run(pass *analysis.Pass) (interface{}, error) {
 	inspect.Preorder(nodeFilter, func(node ast.Node) {
 		call := node.(*ast.CallExpr)
 
-		// проверяем, что это вызов методов логгера
-		if !isLogMethodCall(pass, call) {
+		first := logMessageIndex(pass, call)
+		if first < 0 || first >= len(call.Args) {
 			return
 		}
 
-		if len(call.Args) == 0 {
-			return
-		}
-
-		for i, arg := range call.Args {
-			// рекурсивно получаем текст (для поиска чувствительных данных даже в конкатенации или именах переменных)
-			fullContent := recursiveExtractText(arg)
-
-			// проверка на чувствительные данные
-			if containsSensitiveData(fullContent) {
-				pass.Reportf(arg.Pos(), "аргумент лога содержит потенциально чувствительные данные: %q", fullContent)
+		for i, arg := range call.Args[first:] {
+			if containsSensitiveData(recursiveExtractText(arg)) {
+				pass.Reportf(arg.Pos(), "аргумент лога содержит потенциально чувствительные данные")
+				continue
 			}
-			//проверка строковых литералов
-			if argLiteral, ok := arg.(*ast.BasicLit); ok && argLiteral.Kind == token.STRING {
-				strArg := strings.Trim(argLiteral.Value, "`\"")
 
-				if i == 0 {
-					// для первого аргумента (основное сообщение)
-					if !isValidLogMessage(strArg) {
-						pass.Reportf(argLiteral.Pos(), "лог-сообщение должно начинаться со строчной буквы, быть на английском и не содержать спецсимволы: %q", strArg)
-					}
-				} else {
-					// для остальных аргументов (ключи/значения) проверяем только английский и отсутствие спецсимволов
-					if !isEnglishAndSafe(strArg, false) {
-						pass.Reportf(argLiteral.Pos(), "дополнительный аргумент лога содержит недопустимые символы или не на английском: %q", strArg)
-					}
+			lit, ok := arg.(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				continue
+			}
+			msg, err := strconv.Unquote(lit.Value)
+			if err != nil {
+				continue
+			}
+			if i == 0 {
+				if !isValidLogMessage(msg) {
+					pass.Reportf(lit.Pos(), "лог-сообщение должно начинаться со строчной буквы, быть на английском и не содержать спецсимволы: %q", msg)
 				}
+			} else if !isEnglishAndSafe(msg, false) {
+				pass.Reportf(lit.Pos(), "дополнительный аргумент лога содержит недопустимые символы или не на английском: %q", msg)
 			}
 		}
 	})
@@ -68,36 +63,33 @@ func run(pass *analysis.Pass) (interface{}, error) {
 	return nil, nil
 }
 
-// определяет, принадлежит ли вызов логгерам через анализ типов
-func isLogMethodCall(pass *analysis.Pass, call *ast.CallExpr) bool {
-	var sel *ast.SelectorExpr
-
-	switch fun := call.Fun.(type) {
-	case *ast.SelectorExpr:
-		sel = fun
-	case *ast.Ident:
-		return false
-	default:
-		return false
-	}
-
-	// чтобы видеть методы через интерфейсы используем TypesInfo
-	selection, ok := pass.TypesInfo.Selections[sel]
+// У slog перед сообщением могут идти контекст и уровень логирования.
+func logMessageIndex(pass *analysis.Pass, call *ast.CallExpr) int {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok {
-		// eсли это вызов функции пакета, а не метода объекта (например log.Println)
-		obj := pass.TypesInfo.Uses[sel.Sel]
-		if obj == nil || obj.Pkg() == nil {
-			return false
+		return -1
+	}
+	obj := pass.TypesInfo.Uses[sel.Sel]
+	if obj == nil || obj.Pkg() == nil || !isLogPackage(obj.Pkg().Path()) {
+		return -1
+	}
+
+	first := 0
+	if selection := pass.TypesInfo.Selections[sel]; selection != nil && selection.Kind() == types.MethodExpr {
+		first++ // явный получатель метода
+	}
+	if obj.Pkg().Path() == "log/slog" {
+		switch obj.Name() {
+		case "InfoContext", "DebugContext", "WarnContext", "ErrorContext":
+			return first + 1
+		case "Log", "LogAttrs":
+			return first + 2
 		}
-		return isLogPackage(obj.Pkg().Path()) && isLogMethodName(sel.Sel.Name)
 	}
-
-	pkg := selection.Obj().Pkg()
-	if pkg == nil {
-		return false
+	if isLogMethodName(obj.Name()) {
+		return first
 	}
-
-	return isLogPackage(pkg.Path()) && isLogMethodName(selection.Obj().Name())
+	return -1
 }
 
 func isLogPackage(path string) bool {
@@ -166,7 +158,8 @@ func recursiveExtractText(n ast.Node) string {
 	switch x := n.(type) {
 	case *ast.BasicLit:
 		if x.Kind == token.STRING {
-			return strings.ToLower(strings.Trim(x.Value, `"`))
+			text, _ := strconv.Unquote(x.Value)
+			return text
 		}
 	case *ast.BinaryExpr:
 		if x.Op == token.ADD {
@@ -174,7 +167,7 @@ func recursiveExtractText(n ast.Node) string {
 		}
 	case *ast.Ident:
 		// проверяем имя переменной
-		return strings.ToLower(x.Name)
+		return x.Name
 	case *ast.CallExpr:
 		// если внутри вызова лога есть другой вызов по типу Sprintf, проверяем его аргументы
 		var res []string
@@ -187,22 +180,13 @@ func recursiveExtractText(n ast.Node) string {
 }
 
 func containsSensitiveData(s string) bool {
-	lower := strings.ToLower(s)
-	sensitive := []string{
-		"password", "token", "secret", "key", "auth",
-		"credential",
-	}
-
-	for _, word := range sensitive {
-		words := strings.Fields(lower)
-		for _, w := range words {
-			if w == word {
-				return true
-			}
-			// вхождение с пунктуацией
-			if strings.Contains(w, word) && (strings.HasSuffix(w, ":") || strings.HasSuffix(w, "=")) {
-				return true
-			}
+	words := strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	for _, word := range words {
+		switch word {
+		case "password", "token", "secret", "key", "auth", "credential":
+			return true
 		}
 	}
 	return false
