@@ -207,6 +207,15 @@ func sensitiveArgument(pass *analysis.Pass, arg ast.Expr) bool {
 		key, ok := stringConstant(pass, x.Key)
 		return (ok && containsSensitiveData(key)) || sensitiveArgument(pass, x.Value)
 	case *ast.CallExpr:
+		// У token.String() проверяем получателя метода.
+		if sel, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok && sel.Sel.Name == "String" && len(x.Args) == 0 {
+			method := pass.TypesInfo.Selections[sel]
+			if method != nil && method.Kind() == types.MethodVal &&
+				method.Obj().Type().(*types.Signature).Params().Len() == 0 &&
+				types.Identical(pass.TypesInfo.TypeOf(x), types.Typ[types.String]) {
+				return sensitiveArgument(pass, sel.X)
+			}
+		}
 		for _, a := range x.Args {
 			if sensitiveArgument(pass, a) {
 				return true
@@ -244,6 +253,7 @@ func sensitiveStructField(t types.Type, index int, element ast.Expr) bool {
 func containsSensitiveData(s string) bool {
 	// Границы слов в accessToken и APIKey.
 	var text strings.Builder
+	text.Grow(len(s))
 	chars := []rune(s)
 	for i, r := range chars {
 		if i > 0 && unicode.IsUpper(r) && (unicode.IsLower(chars[i-1]) ||
@@ -253,10 +263,9 @@ func containsSensitiveData(s string) bool {
 		text.WriteRune(unicode.ToLower(r))
 	}
 
-	words := strings.FieldsFunc(text.String(), func(r rune) bool {
+	for word := range strings.FieldsFuncSeq(text.String(), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	})
-	for _, word := range words {
+	}) {
 		switch word {
 		case "password", "token", "secret", "key", "auth", "credential":
 			return true
