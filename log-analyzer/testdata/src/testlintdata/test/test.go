@@ -4,6 +4,8 @@ import (
 	"context"
 	"log"
 	"log/slog"
+
+	"go.uber.org/zap"
 )
 
 func main() {
@@ -15,6 +17,19 @@ func main() {
 	slog.Info("config", "name", config.Keyboard)
 	slog.Info("config", "value", config.Password)            // want "аргумент лога содержит потенциально чувствительные данные"
 	slog.Info("config", slog.String("value", config.APIKey)) // want "аргумент лога содержит потенциально чувствительные данные"
+
+	logger := slog.With("request_id", 1)
+	logger.WithGroup("HTTP").With("user_id", 2).Info("request received")
+	logger.WithGroup("auth")                            // want "аргумент лога содержит потенциально чувствительные данные"
+	slog.With("access_token", "abc")                    // want "аргумент лога содержит потенциально чувствительные данные"
+	logger.With(slog.String("value", config.Password))  // want "аргумент лога содержит потенциально чувствительные данные"
+	(*slog.Logger).With(logger, "value", config.APIKey) // want "аргумент лога содержит потенциально чувствительные данные"
+
+	var z zap.Logger
+	z.With(zap.String("request_id", config.Keyboard))
+	z.WithLazy(zap.String("value", config.APIKey)) // want "аргумент лога содержит потенциально чувствительные данные"
+	z.With(zap.String("api_key", "abc"))           // want "аргумент лога содержит потенциально чувствительные данные"
+	z.Sugar().With("value", config.Password)       // want "аргумент лога содержит потенциально чувствительные данные"
 
 	log.Println("key" + "board")
 	log.Println("server started")

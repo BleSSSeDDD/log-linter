@@ -31,7 +31,7 @@ func run(pass *analysis.Pass) (interface{}, error) {
 	inspect.Preorder(nodeFilter, func(node ast.Node) {
 		call := node.(*ast.CallExpr)
 
-		first := logMessageIndex(pass, call)
+		first, hasMessage := logArguments(pass, call)
 		if first < 0 || first >= len(call.Args) {
 			return
 		}
@@ -46,7 +46,7 @@ func run(pass *analysis.Pass) (interface{}, error) {
 			if !ok {
 				continue
 			}
-			if i == 0 {
+			if hasMessage && i == 0 {
 				if !isValidLogMessage(msg) {
 					pass.Reportf(arg.Pos(), "лог-сообщение должно начинаться со строчной буквы, быть на английском и не содержать спецсимволы: %q", msg)
 				}
@@ -59,45 +59,48 @@ func run(pass *analysis.Pass) (interface{}, error) {
 	return nil, nil
 }
 
-// У slog перед сообщением могут идти контекст и уровень логирования.
-func logMessageIndex(pass *analysis.Pass, call *ast.CallExpr) int {
+// Пропускаем получателя, контекст и уровень. У With все аргументы — поля.
+func logArguments(pass *analysis.Pass, call *ast.CallExpr) (first int, hasMessage bool) {
 	sel, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok {
-		return -1
+		return -1, false
 	}
 	obj := pass.TypesInfo.Uses[sel.Sel]
 	if obj == nil || obj.Pkg() == nil || !isLogPackage(obj.Pkg().Path()) {
-		return -1
+		return -1, false
 	}
 
-	first := 0
 	if selection := pass.TypesInfo.Selections[sel]; selection != nil && selection.Kind() == types.MethodExpr {
 		first++ // явный получатель метода
 	}
 	if obj.Pkg().Path() == "go.uber.org/zap" {
 		if pass.TypesInfo.Selections[sel] == nil {
-			return -1 // zap.Error(err) создаёт поле, а не пишет лог
+			return -1, false // zap.Error(err) создаёт поле, а не пишет лог
 		}
 		switch obj.Name() {
+		case "With", "WithLazy":
+			return first, false
 		case "Log", "Logw", "Logf", "Logln":
-			return first + 1
+			return first + 1, true
 		}
 	}
 	if obj.Pkg().Path() == "log" && obj.Name() == "Output" {
-		return first + 1
+		return first + 1, true
 	}
 	if obj.Pkg().Path() == "log/slog" {
 		switch obj.Name() {
+		case "With", "WithGroup":
+			return first, false
 		case "InfoContext", "DebugContext", "WarnContext", "ErrorContext":
-			return first + 1
+			return first + 1, true
 		case "Log", "LogAttrs":
-			return first + 2
+			return first + 2, true
 		}
 	}
 	if isLogMethodName(obj.Name()) {
-		return first
+		return first, true
 	}
-	return -1
+	return -1, false
 }
 
 func isLogPackage(path string) bool {
