@@ -1,0 +1,41 @@
+name: log-linter
+description: Check log, slog and zap calls in a Go module
+inputs:
+  directory:
+    description: Module directory relative to the checkout
+    default: .
+  config:
+    description: YAML file relative to the module directory
+    default: ''
+  fail-on-issues:
+    description: Fail on diagnostics as well as analysis errors
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - name: Check logging calls
+      shell: bash
+      env:
+        MODULE_DIR: ${{ inputs.directory }}
+        CONFIG: ${{ inputs.config }}
+        FAIL_ON_ISSUES: ${{ inputs.fail-on-issues }}
+      run: |
+        set -euo pipefail
+        case "$FAIL_ON_ISSUES" in
+          true|false) ;;
+          *) echo "::error::fail-on-issues must be true or false"; exit 1 ;;
+        esac
+
+        temp=$(mktemp -d)
+        trap 'rm -f "$temp/log-linter"; rmdir "$temp"' EXIT
+        GOWORK=off go build -C "$GITHUB_ACTION_PATH" -mod=readonly -o "$temp/log-linter" .
+        cd -- "$MODULE_DIR"
+        args=()
+        if [[ -n "$CONFIG" ]]; then args+=("-config=$CONFIG"); fi
+        status=0
+        "$temp/log-linter" "${args[@]}" ./... || status=$?
+        if [[ "$status" == 3 && "$FAIL_ON_ISSUES" == false ]]; then
+          echo "::warning::log-linter found issues. See the diagnostics above."
+          exit 0
+        fi
+        exit "$status"

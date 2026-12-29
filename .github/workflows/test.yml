@@ -16,6 +16,19 @@ jobs:
           go-version: '1.26.x'
       - run: go test ./...
       - run: go vet ./...
+      - uses: ./
+        with:
+          config: .log-linter.yml
+      - name: Create a separate module with a diagnostic
+        run: |
+          mkdir example
+          cd example
+          go mod init example.test
+          echo 'package example; import "log"; func f(){ log.Print("Started") }' > example.go
+      - uses: ./
+        with:
+          directory: example
+          fail-on-issues: 'false'
       - name: Load the plugin in golangci-lint
         run: |
           go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.11.4

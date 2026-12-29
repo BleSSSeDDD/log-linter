@@ -1,17 +1,30 @@
 # log-linter
 
-Плагин для golangci-lint. Проверяет сообщения `log`, `slog` и `zap`.
-
-Первая буква должна быть строчной, дальше допустимы латиница, пробелы и цифры.
-Ищет `password`, `token` и похожие слова в сообщениях, константах и полях, включая `With`, `WithGroup` и `WithLazy`. Проверяет и вызовы вроде `token.String()`. Значения переменных не отслеживает.
-
-Локальный замер на 4 000 вызовов логгера · 7,3 мс за проход по готовому AST, медиана 5 прогонов.
+Проверяет вызовы `log`, `slog` и `zap`. Ищет чувствительные слова в сообщениях, константах и полях, включая `With` и `token.String()`. Значения переменных не отслеживает.
 
 ```sh
-go test ./log-analyzer
-go build -buildmode=plugin -o loglinter.so ./plugin
-golangci-lint run
+go install github.com/BleSSSeDDD/log-linter@latest
+log-linter ./...
+log-linter -fix ./...
 ```
 
-Конфигурация уже есть в [.golangci.yml](.golangci.yml).
-Собирайте плагин и golangci-lint одной версией Go под Linux или macOS. В [CI](.github/workflows/test.yml) используются Go 1.26 и golangci-lint v2.11.4.
+Сообщение должно начинаться со строчной буквы. Допускаются латиница, пробелы и цифры. `-fix` исправляет первую букву литерала (`"Server started"` → `"server started"`) и форматирует затронутый файл. Сообщения паники остаются без изменений.
+
+`log-linter -config .log-linter.yml ./...` читает [настройки](.log-linter.yml). `sensitive_only: true` отключает проверку стиля, `extra_words: [pin, otp]` расширяет словарь.
+
+[GitHub Action](action.yml) после checkout и setup-go
+
+```yaml
+- uses: BleSSSeDDD/log-linter@v0.1.0
+  with:
+    fail-on-issues: 'false'
+```
+
+[Плагин golangci-lint](.golangci.yml) собирайте под Linux или macOS той же версией Go, что и golangci-lint.
+
+```sh
+go build -buildmode=plugin -o loglinter.so ./plugin
+golangci-lint run ./...
+```
+
+Локальный [замер](log-analyzer/benchmark_test.go) на 4 000 вызовов логгера · 4,8 мс за проход по готовому AST, медиана пяти прогонов.

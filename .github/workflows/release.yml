@@ -1,0 +1,61 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+      - run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          go mod verify
+          go vet ./...
+          go test ./...
+      - name: Build and verify CLI
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          mkdir dist
+          for os in linux darwin windows; do
+            for arch in amd64 arm64; do
+              bin="dist/log-linter-$os-$arch"
+              if [[ "$os" == windows ]]; then bin+=.exe; fi
+              GOOS=$os GOARCH=$arch go build -mod=readonly -trimpath -ldflags="-s -w" -o "$bin" .
+              go version -m "$bin" | grep -q "GOARCH=$arch"
+              go version -m "$bin" | grep -q "GOOS=$os"
+            done
+          done
+          dist/log-linter-linux-amd64 -config .log-linter.yml ./...
+          cd dist
+          sha256sum log-linter-* > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli
+          path: dist
+          retention-days: 1
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: cli
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes log-linter-* SHA256SUMS
