@@ -11,6 +11,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/inspect"
 	"golang.org/x/tools/go/ast/inspector"
+	"golang.org/x/tools/go/types/typeutil"
 )
 
 var LogAnalyzer = &analysis.Analyzer{
@@ -61,15 +62,12 @@ func run(pass *analysis.Pass) (interface{}, error) {
 
 // Пропускаем получателя, контекст и уровень. У With все аргументы — поля.
 func logArguments(pass *analysis.Pass, call *ast.CallExpr) (first int, hasMessage bool) {
-	sel, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok {
-		return -1, false
-	}
-	obj := pass.TypesInfo.Uses[sel.Sel]
-	if obj == nil || obj.Pkg() == nil || !isLogPackage(obj.Pkg().Path()) {
+	obj, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func)
+	if !ok || obj.Pkg() == nil || !isLogPackage(obj.Pkg().Path()) {
 		return -1, false
 	}
 
+	sel, _ := ast.Unparen(call.Fun).(*ast.SelectorExpr)
 	if selection := pass.TypesInfo.Selections[sel]; selection != nil && selection.Kind() == types.MethodExpr {
 		first++ // явный получатель метода
 	}
@@ -195,8 +193,12 @@ func sensitiveArgument(pass *analysis.Pass, arg ast.Expr) bool {
 	case *ast.UnaryExpr:
 		return x.Op == token.AND && sensitiveArgument(pass, x.X)
 	case *ast.CompositeLit:
-		for _, element := range x.Elts {
-			if sensitiveArgument(pass, element) {
+		t := pass.TypesInfo.TypeOf(x)
+		if ptr, ok := t.Underlying().(*types.Pointer); ok {
+			t = ptr.Elem()
+		}
+		for i, element := range x.Elts {
+			if sensitiveStructField(t, i, element) || sensitiveArgument(pass, element) {
 				return true
 			}
 		}
@@ -212,6 +214,31 @@ func sensitiveArgument(pass *analysis.Pass, arg ast.Expr) bool {
 		}
 	}
 	return false
+}
+
+func sensitiveStructField(t types.Type, index int, element ast.Expr) bool {
+	fields, ok := t.Underlying().(*types.Struct)
+	if !ok {
+		return false
+	}
+	var name string
+	if pair, ok := element.(*ast.KeyValueExpr); ok {
+		key, ok := pair.Key.(*ast.Ident)
+		if !ok {
+			return false
+		}
+		name = key.Name
+	} else {
+		name = fields.Field(index).Name()
+	}
+	if name == "Key" {
+		// В полях логгера Key хранит имя атрибута, его значение проверяется отдельно.
+		switch types.Unalias(t).String() {
+		case "log/slog.Attr", "go.uber.org/zap.Field", "go.uber.org/zap/zapcore.Field":
+			return false
+		}
+	}
+	return containsSensitiveData(name)
 }
 
 func containsSensitiveData(s string) bool {

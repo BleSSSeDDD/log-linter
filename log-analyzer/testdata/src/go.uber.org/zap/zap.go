@@ -1,6 +1,6 @@
 package zap
 
-type Field struct{}
+type Field struct{ Key string }
 type Logger struct{}
 type SugaredLogger struct{}
 

@@ -26,6 +26,14 @@ func main() {
 	(*slog.Logger).With(logger, "value", config.APIKey) // want "аргумент лога содержит потенциально чувствительные данные"
 
 	slog.Info("config", slog.Attr{Key: "layout", Value: slog.StringValue(config.Keyboard)})
+	type account struct{ Name, Password string }
+	slog.Info("config", "user", account{Name: "alice"})
+	slog.Info("config", "user", account{Password: "abc"}) // want "аргумент лога содержит потенциально чувствительные данные"
+	log.Print([]account{{"alice", "abc"}})                // want "аргумент лога содержит потенциально чувствительные данные"
+	log.Print([]*account{{Password: "abc"}})              // want "аргумент лога содержит потенциально чувствительные данные"
+	log.Print(struct{ Key string }{Key: "abc"})           // want "аргумент лога содержит потенциально чувствительные данные"
+	log.Print(struct{ Keyboard string }{Keyboard: "abc"})
+	(log.Print)("Started")                                                         // want "лог-сообщение должно начинаться со строчной буквы"
 	slog.Info("config", slog.Attr{Key: "api_key", Value: slog.StringValue("abc")}) // want "аргумент лога содержит потенциально чувствительные данные"
 	slog.Info("config", slog.Any("data", map[string]string{"token": "abc"}))       // want "аргумент лога содержит потенциально чувствительные данные"
 	log.Print(&config.Password)                                                    // want "аргумент лога содержит потенциально чувствительные данные"
@@ -34,6 +42,8 @@ func main() {
 	log.Print(*accessToken) // want "аргумент лога содержит потенциально чувствительные данные"
 
 	var z zap.Logger
+	z.With(zap.Field{Key: "layout"})
+	z.With(zap.Field{Key: "api_key"}) // want "аргумент лога содержит потенциально чувствительные данные"
 	z.With(zap.String("request_id", config.Keyboard))
 	z.WithLazy(zap.String("value", config.APIKey)) // want "аргумент лога содержит потенциально чувствительные данные"
 	z.With(zap.String("api_key", "abc"))           // want "аргумент лога содержит потенциально чувствительные данные"
