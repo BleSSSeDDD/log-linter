@@ -25,6 +25,14 @@ func main() {
 	logger.With(slog.String("value", config.Password))  // want "аргумент лога содержит потенциально чувствительные данные"
 	(*slog.Logger).With(logger, "value", config.APIKey) // want "аргумент лога содержит потенциально чувствительные данные"
 
+	slog.Info("config", slog.Attr{Key: "layout", Value: slog.StringValue(config.Keyboard)})
+	slog.Info("config", slog.Attr{Key: "api_key", Value: slog.StringValue("abc")}) // want "аргумент лога содержит потенциально чувствительные данные"
+	slog.Info("config", slog.Any("data", map[string]string{"token": "abc"}))       // want "аргумент лога содержит потенциально чувствительные данные"
+	log.Print(&config.Password)                                                    // want "аргумент лога содержит потенциально чувствительные данные"
+	log.Print(config.APIKey[:])                                                    // want "аргумент лога содержит потенциально чувствительные данные"
+	accessToken := &config.Keyboard
+	log.Print(*accessToken) // want "аргумент лога содержит потенциально чувствительные данные"
+
 	var z zap.Logger
 	z.With(zap.String("request_id", config.Keyboard))
 	z.WithLazy(zap.String("value", config.APIKey)) // want "аргумент лога содержит потенциально чувствительные данные"

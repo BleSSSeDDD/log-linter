@@ -188,6 +188,22 @@ func sensitiveArgument(pass *analysis.Pass, arg ast.Expr) bool {
 			(sensitiveArgument(pass, x.X) || sensitiveArgument(pass, x.Y))
 	case *ast.IndexExpr:
 		return sensitiveArgument(pass, x.X) || sensitiveArgument(pass, x.Index)
+	case *ast.SliceExpr:
+		return sensitiveArgument(pass, x.X)
+	case *ast.StarExpr:
+		return sensitiveArgument(pass, x.X)
+	case *ast.UnaryExpr:
+		return x.Op == token.AND && sensitiveArgument(pass, x.X)
+	case *ast.CompositeLit:
+		for _, element := range x.Elts {
+			if sensitiveArgument(pass, element) {
+				return true
+			}
+		}
+	case *ast.KeyValueExpr:
+		// В slog.Attr{Key: "user_id"} проверяем строку, а не имя поля Key.
+		key, ok := stringConstant(pass, x.Key)
+		return (ok && containsSensitiveData(key)) || sensitiveArgument(pass, x.Value)
 	case *ast.CallExpr:
 		for _, a := range x.Args {
 			if sensitiveArgument(pass, a) {
